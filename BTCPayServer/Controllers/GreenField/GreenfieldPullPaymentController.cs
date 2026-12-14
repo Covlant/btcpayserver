@@ -182,6 +182,7 @@ namespace BTCPayServer.Controllers.Greenfield
         [HttpPost]
         [Route("~/api/v1/pull-payments/{pullPaymentId}/boltcards")]
         [AllowAnonymous]
+        [RequestSizeLimit(16 * 1024)]
         public async Task<IActionResult> RegisterBoltcard(string pullPaymentId, RegisterBoltcardRequest request, string? onExisting = null)
         {
             if (pullPaymentId is null)
@@ -634,6 +635,14 @@ retry:
         [Authorize(Policy = Policies.CanManagePayouts, AuthenticationSchemes = AuthenticationSchemes.Greenfield)]
         public async Task<IActionResult> ApprovePayout(string payoutId, ApprovePayoutRequest approvePayoutRequest, CancellationToken cancellationToken = default)
         {
+            if (approvePayoutRequest?.RateRule is not null)
+            {
+                if (!(await _authorizationService.AuthorizeAsync(User, CurrentStoreId,
+                        new PolicyRequirement(Policies.CanCreatePullPayments))).Succeeded)
+                {
+                    return this.CreateAPIPermissionError(Policies.CanCreatePullPayments);
+                }
+            }
             using var ctx = _dbContextFactory.CreateContext();
             ctx.ChangeTracker.QueryTrackingBehavior = QueryTrackingBehavior.NoTracking;
             var revision = approvePayoutRequest?.Revision;

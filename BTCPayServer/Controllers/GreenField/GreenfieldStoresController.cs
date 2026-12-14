@@ -15,6 +15,7 @@ using BTCPayServer.Security;
 using BTCPayServer.Services;
 using BTCPayServer.Services.Rates;
 using BTCPayServer.Services.Stores;
+using BTCPayServer.Storage.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Cors;
 using Microsoft.AspNetCore.Http;
@@ -35,7 +36,7 @@ namespace BTCPayServer.Controllers.Greenfield
         private readonly StoreRepository _storeRepository;
         private readonly CurrencyNameTable _currencyNameTable;
         private readonly UserManager<ApplicationUser> _userManager;
-        private readonly IFileService _fileService;
+        private readonly FileService _fileService;
         private readonly UriResolver _uriResolver;
         private readonly JsonSerializerSettings _serializedSettings;
         private readonly PoliciesSettings _policiesSettings;
@@ -45,7 +46,7 @@ namespace BTCPayServer.Controllers.Greenfield
             StoreRepository storeRepository,
             CurrencyNameTable currencyNameTable,
             UserManager<ApplicationUser> userManager,
-            IFileService fileService,
+            FileService fileService,
             IOptions<MvcNewtonsoftJsonOptions> jsonOptions,
             UriResolver uriResolver,
             PoliciesSettings policiesSettings,
@@ -118,7 +119,10 @@ namespace BTCPayServer.Controllers.Greenfield
                     MergeNullValueHandling = MergeNullValueHandling.Ignore,
                     MergeArrayHandling = MergeArrayHandling.Replace
                 });
-            return templateRaw.ToObject<T>(serializer);
+            var result = templateRaw.ToObject<T>(serializer);
+            result.PublicInvoiceExpiration = request.PublicInvoiceExpiration;
+            result.Receipt.PublicReceiptExpiration = request.Receipt?.PublicReceiptExpiration;
+            return result;
         }
 
         [Authorize(Policy = Policies.CanModifyStoreSettings, AuthenticationSchemes = AuthenticationSchemes.Greenfield)]
@@ -225,16 +229,14 @@ namespace BTCPayServer.Controllers.Greenfield
                 LazyPaymentMethods = storeBlob.LazyPaymentMethods,
                 ShowRecommendedFee = storeBlob.ShowRecommendedFee,
                 RecommendedFeeBlockTarget = storeBlob.RecommendedFeeBlockTarget,
-                DefaultLang = storeBlob.DefaultLang,
                 MonitoringExpiration = storeBlob.MonitoringExpiration,
                 InvoiceExpiration = storeBlob.InvoiceExpiration,
+                PublicInvoiceExpiration = storeBlob.PublicInvoiceExpiration,
                 DisplayExpirationTimer = storeBlob.DisplayExpirationTimer,
                 HtmlTitle = storeBlob.HtmlTitle,
                 AnyoneCanCreateInvoice = storeBlob.AnyoneCanInvoice,
                 LightningDescriptionTemplate = storeBlob.LightningDescriptionTemplate,
                 PaymentTolerance = storeBlob.PaymentTolerance,
-                PayJoinEnabled = storeBlob.PayJoinEnabled,
-                AutoDetectLanguage = storeBlob.AutoDetectLanguage,
                 ShowPayInWalletButton = storeBlob.ShowPayInWalletButton,
                 ShowStoreHeader = storeBlob.ShowStoreHeader,
                 CelebratePayment = storeBlob.CelebratePayment,
@@ -269,6 +271,7 @@ namespace BTCPayServer.Controllers.Greenfield
             blob.NetworkFeeMode = restModel.NetworkFeeMode.Value;
             blob.DefaultCurrency = restModel.DefaultCurrency;
             blob.AdditionalTrackedRates = restModel.AdditionalTrackedRates?.ToArray();
+            blob.PublicInvoiceExpiration = restModel.PublicInvoiceExpiration;
             blob.ReceiptOptions = InvoiceDataBase.ReceiptOptions.Merge(restModel.Receipt, null);
             blob.LightningAmountInSatoshi = restModel.LightningAmountInSatoshi.Value;
             blob.LightningPrivateRouteHints = restModel.LightningPrivateRouteHints.Value;
@@ -278,7 +281,6 @@ namespace BTCPayServer.Controllers.Greenfield
             blob.RedirectAutomatically = restModel.RedirectAutomatically.Value;
             blob.ShowRecommendedFee = restModel.ShowRecommendedFee.Value;
             blob.RecommendedFeeBlockTarget = restModel.RecommendedFeeBlockTarget.Value;
-            blob.DefaultLang = restModel.DefaultLang;
             blob.StoreSupportUrl = restModel.SupportUrl;
             blob.MonitoringExpiration = restModel.MonitoringExpiration.Value;
             blob.InvoiceExpiration = restModel.InvoiceExpiration.Value;
@@ -287,15 +289,12 @@ namespace BTCPayServer.Controllers.Greenfield
             blob.AnyoneCanInvoice = restModel.AnyoneCanCreateInvoice.Value;
             blob.LightningDescriptionTemplate = restModel.LightningDescriptionTemplate;
             blob.PaymentTolerance = restModel.PaymentTolerance.Value;
-            blob.PayJoinEnabled = restModel.PayJoinEnabled.Value;
             blob.BrandColor = restModel.BrandColor;
             blob.ApplyBrandColorToBackend = restModel.ApplyBrandColorToBackend.Value;
             blob.LogoUrl = restModel.LogoUrl is null ? null : UnresolvedUri.Create(restModel.LogoUrl);
             blob.CssUrl = restModel.CssUrl is null ? null : UnresolvedUri.Create(restModel.CssUrl);
             blob.RefundBOLT11Expiration = restModel.RefundBOLT11Expiration.Value;
             blob.PaymentSoundUrl = restModel.PaymentSoundUrl is null ? null : UnresolvedUri.Create(restModel.PaymentSoundUrl);
-            if (restModel.AutoDetectLanguage.HasValue)
-                blob.AutoDetectLanguage = restModel.AutoDetectLanguage.Value;
             if (restModel.ShowPayInWalletButton.HasValue)
                 blob.ShowPayInWalletButton = restModel.ShowPayInWalletButton.Value;
             if (restModel.ShowStoreHeader.HasValue)
@@ -325,6 +324,11 @@ namespace BTCPayServer.Controllers.Greenfield
                 return BadRequest();
             }
 
+            if (request.AdditionalTrackedRates?.Count > 100)
+                request.AddModelError(r => r.AdditionalTrackedRates, "At most 100 tracked currencies are allowed.", this);
+            else if (request.AdditionalTrackedRates?.Any(rate => rate?.Length > 16) is true)
+                request.AddModelError(r => r.AdditionalTrackedRates, "Currency codes must not exceed 16 characters.", this);
+
             if (!string.IsNullOrEmpty(request.DefaultPaymentMethod) &&
                 !PaymentMethodId.TryParse(request.DefaultPaymentMethod, out _))
             {
@@ -332,7 +336,15 @@ namespace BTCPayServer.Controllers.Greenfield
             }
             if (request.RefundBOLT11Expiration < TimeSpan.FromDays(0) ||
                 request.RefundBOLT11Expiration > TimeSpan.FromDays(365 * 10))
-                ModelState.AddModelError(nameof(request.RefundBOLT11Expiration), "refundBOLT11Expiration should be between 0 and 36500");
+                ModelState.AddModelError(nameof(request.RefundBOLT11Expiration), "refundBOLT11Expiration should be between 0 and 3650 days");
+            if (request.PublicInvoiceExpiration < TimeSpan.Zero ||
+                request.PublicInvoiceExpiration > TimeSpan.FromDays(LengthLimits.MaxExpirationDays))
+                request.AddModelError(r => r.PublicInvoiceExpiration,
+                    $"PublicInvoiceExpiration must be between 0 and {LengthLimits.MaxExpirationDays} days", this);
+            if (request.Receipt?.PublicReceiptExpiration < TimeSpan.Zero ||
+                request.Receipt?.PublicReceiptExpiration > TimeSpan.FromDays(LengthLimits.MaxExpirationDays))
+                request.AddModelError(r => r.Receipt.PublicReceiptExpiration,
+                    $"PublicReceiptExpiration must be between 0 and {LengthLimits.MaxExpirationDays} days", this);
 
             if (string.IsNullOrEmpty(request.Name))
                 ModelState.AddModelError(nameof(request.Name), "Name is missing");
