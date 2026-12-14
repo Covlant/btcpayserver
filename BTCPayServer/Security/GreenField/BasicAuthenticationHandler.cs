@@ -66,28 +66,29 @@ namespace BTCPayServer.Security.Greenfield
             // Give new accounts time to create API keys via the Greenfield API.
             TimeSpan? accountAge = user?.Created is { } created ? DateTimeOffset.UtcNow - created : null;
             var isNewAccount = accountAge >= TimeSpan.Zero && accountAge <= TimeSpan.FromMinutes(5);
-            const string invalidCredentials = "Basic authentication failed";
-            var ip = Context.Connection.RemoteIpAddress?.ToString();
-            if (!isNewAccount && ip is not null && !await rateLimitService.Throttle(ZoneLimits.Login, ip))
-                return Fail(invalidCredentials);
-
-            if (user is null)
-                return Fail(invalidCredentials);
+            if (!isNewAccount)
+            {
+                if (Context.Connection.RemoteIpAddress?.ToString() is string ip)
+                    if (!await rateLimitService.Throttle(ZoneLimits.Login, ip))
+                        return Fail($"Basic authentication failed: Rate limited. Please use authentication with API Keys to avoid throttling.");
+            }
 
             var loggingContext = new UserService.CanLoginContext(user, baseUrl: Request.GetRequestBaseUrl());
-            var canLogin = await userService.CanLogin(loggingContext);
-            var allowsBasic = isNewAccount || user.GetBlob()?.AllowGreenfieldBasicAuth is true;
-            var requiresTwoFactor = canLogin && allowsBasic && await signInManager.IsTwoFactorEnabledAsync(user);
-            var canUseBasic = canLogin && allowsBasic && !requiresTwoFactor;
-            if (isNewAccount && !canUseBasic && ip is not null && !await rateLimitService.Throttle(ZoneLimits.Login, ip))
-                return Fail(invalidCredentials);
-
-            if (!canUseBasic)
-                return Fail(invalidCredentials);
-
-            if (!(await signInManager.CheckPasswordSignInAsync(user, password, lockoutOnFailure: true)).Succeeded)
-                return Fail(invalidCredentials);
-
+            if (!await userService.CanLogin(loggingContext))
+            {
+                return Fail($"Basic authentication failed: {loggingContext.Failures[0].Text.Value}");
+            }
+            if (user is null)
+                return Fail($"Basic authentication failed");
+            if (!isNewAccount && user.GetBlob()?.AllowGreenfieldBasicAuth is not true)
+                return Fail("Basic authentication for the Greenfield API is not enabled for this user.");
+            if (await signInManager.IsTwoFactorEnabledAsync(user))
+            {
+                return Fail("Cannot use Basic authentication when multi-factor is enabled.");
+            }
+            var result = await signInManager.CheckPasswordSignInAsync(user, password, true);
+            if (!result.Succeeded)
+                return Fail(result.ToString());
             var claims = new List<Claim>()
             {
                 new Claim(identityOptions.CurrentValue.ClaimsIdentity.UserIdClaimType, user.Id),

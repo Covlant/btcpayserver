@@ -48,8 +48,10 @@ namespace BTCPayServer.Controllers.Greenfield
         private readonly BTCPayNetworkProvider _networkProvider;
         private readonly DefaultRulesCollection _defaultRules;
 
+        public LanguageService LanguageService { get; }
+
         public GreenfieldInvoiceController(UIInvoiceController invoiceController, InvoiceRepository invoiceRepository,
-            LinkGenerator linkGenerator,
+            LinkGenerator linkGenerator, LanguageService languageService,
             CurrencyNameTable currencyNameTable, RateFetcher rateProvider,
             InvoiceActivator invoiceActivator,
             PullPaymentHostedService pullPaymentService,
@@ -75,6 +77,7 @@ namespace BTCPayServer.Controllers.Greenfield
             _handlers = handlers;
             _networkProvider = networkProvider;
             _defaultRules = defaultRules;
+            LanguageService = languageService;
         }
 
         [Authorize(Policy = Policies.CanViewInvoices,
@@ -178,10 +181,6 @@ namespace BTCPayServer.Controllers.Greenfield
                 ModelState.AddModelError(nameof(request.Amount), $"The amount should less than {GreenfieldConstants.MaxAmount}.");
             }
             request.Checkout ??= new CreateInvoiceRequest.CheckoutOptions();
-            if (request.Receipt?.PublicReceiptExpiration < TimeSpan.Zero ||
-                request.Receipt?.PublicReceiptExpiration > TimeSpan.FromDays(LengthLimits.MaxExpirationDays))
-                request.AddModelError(r => r.Receipt.PublicReceiptExpiration,
-                    $"PublicReceiptExpiration must be between 0 and {LengthLimits.MaxExpirationDays} days", this);
             if (!string.IsNullOrEmpty(request.Checkout.RedirectURL) &&
                 (!Uri.TryCreate(request.Checkout.RedirectURL, UriKind.Absolute, out var redirectUri) ||
                  redirectUri.Scheme is not ("http" or "https")))
@@ -189,12 +188,7 @@ namespace BTCPayServer.Controllers.Greenfield
                 request.AddModelError(invoiceRequest => invoiceRequest.Checkout.RedirectURL,
                     "The redirect URL must be an absolute HTTP or HTTPS URL.", this);
             }
-            if (request.Checkout.PaymentMethods?.Length > 100)
-            {
-                request.AddModelError(invoiceRequest => invoiceRequest.Checkout.PaymentMethods,
-                    "At most 100 payment methods are allowed.", this);
-            }
-            else if (request.Checkout.PaymentMethods?.Any() is true)
+            if (request.Checkout.PaymentMethods?.Any() is true)
             {
                 for (int i = 0; i < request.Checkout.PaymentMethods.Length; i++)
                 {
@@ -215,17 +209,26 @@ namespace BTCPayServer.Controllers.Greenfield
                     "Expiration time must be at least 30 seconds", this);
             }
 
-            if (request.Checkout.Monitoring < TimeSpan.Zero)
-            {
-                request.AddModelError(invoiceRequest => invoiceRequest.Checkout.Monitoring,
-                    "Monitoring time must be 0 or more", this);
-            }
-
             if (request.Checkout.PaymentTolerance != null &&
                 (request.Checkout.PaymentTolerance < 0 || request.Checkout.PaymentTolerance > 100))
             {
                 request.AddModelError(invoiceRequest => invoiceRequest.Checkout.PaymentTolerance,
                     "PaymentTolerance can only be between 0 and 100 percent", this);
+            }
+
+            if (request.Checkout.DefaultLanguage != null)
+            {
+                var lang = LanguageService.FindLanguage(request.Checkout.DefaultLanguage);
+                if (lang == null)
+                {
+                    request.AddModelError(invoiceRequest => invoiceRequest.Checkout.DefaultLanguage,
+                    "The requested defaultLang does not exists, Browse the ~/misc/lang page of your BTCPay Server instance to see the list of supported languages.", this);
+                }
+                else
+                {
+                    // Ensure this is good case
+                    request.Checkout.DefaultLanguage = lang.Code;
+                }
             }
 
             if (!ModelState.IsValid)
@@ -496,9 +499,6 @@ namespace BTCPayServer.Controllers.Greenfield
                         return this.CreateValidationError(ModelState);
                     }
 
-                    appliedDivisibility = string.Equals(request.CustomCurrency, paymentPrompt.Currency, StringComparison.OrdinalIgnoreCase)
-                        ? paymentPrompt.Divisibility
-                        : _currencyNameTable.GetCurrencyData(request.CustomCurrency, false).Divisibility;
                     createPullPayment.Currency = request.CustomCurrency;
                     createPullPayment.Amount = request.CustomAmount.Value;
                     createPullPayment.AutoApproveClaims = paymentPrompt.Currency == request.CustomCurrency;
@@ -522,12 +522,7 @@ namespace BTCPayServer.Controllers.Greenfield
             }
 
             createPullPayment.AutoApproveClaims = createPullPayment.AutoApproveClaims && (await _authorizationService.AuthorizeAsync(User, storeId ,Policies.CanCreatePullPayments)).Succeeded;
-            var ppId = await _pullPaymentService.CreateRefundPullPayment(store, createPullPayment, invoice.Id, request.RefundVariant is RefundVariant.Custom);
-            if (ppId is null)
-            {
-                ModelState.AddModelError(nameof(request.RefundVariant), "This invoice already has a refund which is not archived");
-                return this.CreateValidationError(ModelState);
-            }
+            var ppId = await _pullPaymentService.CreateRefundPullPayment(store, createPullPayment, invoice.Id);
 
             var pp = await _pullPaymentService.GetPullPayment(ppId, false);
             return this.Ok(CreatePullPaymentData(pp));
@@ -702,10 +697,9 @@ namespace BTCPayServer.Controllers.Greenfield
                 CreatedTime = entity.InvoiceTime,
                 Amount = entity.Price,
                 PaidAmount = Math.Round(entity.PaidAmount.Net, currencyNameTable.GetNumberFormatInfo(entity.Currency)?.CurrencyDecimalDigits ?? 2),
-                Rates = entity.GetInvoiceRates().Rates.ToDictionary(rate => rate.Key.ToString(), rate => rate.Value),
                 Type = entity.Type,
                 Id = entity.Id,
-                CheckoutLink = request is null ? null : linkGenerator.InvoiceCheckoutLink(entity.Id, request.GetRequestBaseUrl()),
+                CheckoutLink = request is null ? null : linkGenerator.CheckoutLink(entity.Id, request.Scheme, request.Host, request.PathBase),
                 Status = entity.Status,
                 AdditionalStatus = entity.ExceptionStatus,
                 Currency = entity.Currency,
@@ -720,7 +714,8 @@ namespace BTCPayServer.Controllers.Greenfield
                     PaymentMethods =
                         entity.GetPaymentPrompts().Select(method => method.PaymentMethodId.ToString()).ToArray(),
                     DefaultPaymentMethod = entity.DefaultPaymentMethod?.ToString(),
-                    SpeedPolicy = entity.SpeedPolicy.Normalize(),
+                    SpeedPolicy = entity.SpeedPolicy,
+                    DefaultLanguage = entity.DefaultLanguage,
                     RedirectAutomatically = entity.RedirectAutomatically,
                     RedirectURL = entity.RedirectURLTemplate
                 },

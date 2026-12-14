@@ -1,7 +1,10 @@
+@using BTCPayServer.Abstractions.Contracts
+@inject IFileService FileService
 @model IndexViewModel
 @{
     ViewData.SetLayoutModel(new LayoutModel("Account", StringLocalizer["Update your account"])
         .SetCategory(nameof(ManageNavPages)));
+    var canUpload = await FileService.IsAvailable();
 }
 
 <form method="post" enctype="multipart/form-data">
@@ -18,7 +21,7 @@
         <div class="form-group">
             <div class="d-flex align-items-center justify-content-between gap-3">
                 <label asp-for="Email" class="form-label"></label>
-                @if (Model.RequiresEmailConfirmation && !Model.EmailConfirmed)
+                @if (Model.RequiresEmailConfirmation)
                 {
                     <button asp-action="SendVerificationEmail" class="d-inline-flex align-items-center gap-1 btn btn-link p-0">
                         <vc:icon symbol="actions-email" />
@@ -47,32 +50,29 @@
             <input asp-for="Name" class="form-control" />
             <span asp-validation-for="Name" class="text-danger"></span>
         </div>
-        <div class="form-group">
-            <label asp-for="LangTranslation" class="form-label"></label>
-            <select asp-for="LangTranslation" asp-items="Model.LangTranslations" class="form-select w-auto"></select>
-            <div class="form-text" text-translate="true">Your personal language for the BTCPay administration UI.</div>
-            <span asp-validation-for="LangTranslation" class="text-danger"></span>
-        </div>
-        <div class="form-group">
-            <div class="d-flex align-items-center justify-content-between gap-2">
-                <label asp-for="ImageFile" class="form-label"></label>
-                @if (!string.IsNullOrEmpty(Model.ImageUrl))
-                {
-                    <button type="submit" class="btn btn-link p-0 text-danger" name="RemoveImageFile" value="true">
-                        <vc:icon symbol="cross" />
-                        <span text-translate="true">Remove</span>
-                    </button>
-                }
+        @if (canUpload)
+        {
+            <div class="form-group">
+                <div class="d-flex align-items-center justify-content-between gap-2">
+                    <label asp-for="ImageFile" class="form-label"></label>
+                    @if (!string.IsNullOrEmpty(Model.ImageUrl))
+                    {
+                        <button type="submit" class="btn btn-link p-0 text-danger" name="RemoveImageFile" value="true">
+                            <vc:icon symbol="cross" />
+                            <span text-translate="true">Remove</span>
+                        </button>
+                    }
+                </div>
+                <div class="d-flex align-items-center gap-3">
+                    <input asp-for="ImageFile" type="file" class="form-control flex-grow">
+                    @if (!string.IsNullOrEmpty(Model.ImageUrl))
+                    {
+                        <img src="@Model.ImageUrl" alt="@StringLocalizer["Profile Picture"]" class="profile-picture"/>
+                    }
+                </div>
+                <span asp-validation-for="ImageFile" class="text-danger"></span>
             </div>
-            <div class="d-flex align-items-center gap-3">
-                <input asp-for="ImageFile" type="file" class="form-control flex-grow">
-                @if (!string.IsNullOrEmpty(Model.ImageUrl))
-                {
-                    <img src="@Model.ImageUrl" alt="@StringLocalizer["Profile Picture"]" class="profile-picture"/>
-                }
-            </div>
-            <span asp-validation-for="ImageFile" class="text-danger"></span>
-        </div>
+        }
         <div class="form-group">
             <div class="form-check">
                 <input asp-for="AllowGreenfieldBasicAuth" class="form-check-input" />

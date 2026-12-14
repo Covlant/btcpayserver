@@ -245,8 +245,6 @@ namespace BTCPayServer.Controllers
                 return NotFound();
 
             var result = await _UserManager.ResetPasswordAsync(user, await _UserManager.GeneratePasswordResetTokenAsync(user), model.Password);
-            if (result.Succeeded)
-                _securityStampInvalidator.Invalidate(user.Id);
             TempData.SetStatusMessageModel(new StatusMessageModel
             {
                 Severity = result.Succeeded ? StatusMessageModel.StatusSeverity.Success : StatusMessageModel.StatusSeverity.Error,

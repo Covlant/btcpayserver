@@ -18,7 +18,7 @@ namespace BTCPayServer.Controllers.Greenfield;
 [EnableCors(CorsPolicies.All)]
 [Authorize(Policy = Policies.CanModifyServerSettings, AuthenticationSchemes = AuthenticationSchemes.Greenfield)]
 public class GreenfieldFilesController(
-    FileService fileService,
+    IFileService fileService,
     StoredFileRepository fileRepository)
     : ControllerBase
 {
@@ -42,7 +42,6 @@ public class GreenfieldFilesController(
     }
 
     [HttpPost("~/api/v1/files")]
-    [RequestSizeLimit(int.MaxValue)]
     public async Task<IActionResult> UploadFile(IFormFile file)
     {
         var userId = User.GetIdOrNull();
@@ -69,14 +68,7 @@ public class GreenfieldFilesController(
     {
         var file = await fileRepository.GetFile(fileId);
         if (file == null) return this.CreateAPIError(404, "file-not-found", "The file does not exist.");
-        try
-        {
-            await fileService.RemoveFileAsAdmin(file.Id);
-        }
-        catch (Exception e)
-        {
-            return this.CreateAPIError("file-delete-failed", e.Message);
-        }
+        await fileRepository.RemoveFile(file);
         return Ok();
     }
 
